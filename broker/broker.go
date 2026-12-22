@@ -10,6 +10,9 @@ import (
 	"github.com/sfomuseum/go-pubsub/subscriber"
 )
 
+// The number of messages that can be queued for a client before new ones are dropped.
+const client_buffer_size = 16
+
 type Broker struct {
 	clients      map[chan string]bool
 	messages     chan string
@@ -63,8 +66,14 @@ func (b *Broker) Start(ctx context.Context, sub subscriber.Subscriber) error {
 
 				logger.Debug("Broadcast message to clients", "count", len(b.clients))
 
-				for s, _ := range b.clients {
-					s <- msg
+				// Never block here: a client which has disconnected (or stalled)
+				// would otherwise wedge the broker for everyone else
+				for s := range b.clients {
+					select {
+					case s <- msg:
+					default:
+						logger.Warn("Client is not receiving, message dropped")
+					}
 				}
 			}
 		}
@@ -112,7 +121,7 @@ func (b *Broker) HandlerFuncWithTimeout(ttl *time.Duration) (http.HandlerFunc, e
 			return
 		}
 
-		messageChan := make(chan string)
+		messageChan := make(chan string, client_buffer_size)
 
 		b.new_clients <- messageChan
 
@@ -147,6 +156,10 @@ func (b *Broker) HandlerFuncWithTimeout(ttl *time.Duration) (http.HandlerFunc, e
 		w.Header().Set("X-Accel-Buffering", "no")
 
 		// For CORS stuff please use https://github.com/rs/cors
+
+		// Send the headers now, rather than with the first message, so that
+		// clients (EventSource.onopen) know the connection has been established
+		fl.Flush()
 
 		for {
 
