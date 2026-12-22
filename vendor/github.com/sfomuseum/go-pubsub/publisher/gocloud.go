@@ -1,7 +1,5 @@
 package publisher
 
-// ./bin/publish -publisher-uri 'awssqs-creds://?region={REGION}&credentials={CREDENTIALS}&queue-url=https://sqs.{REGION}.amazonaws.com/{ACCOUNT}/{QUEUE}' 'hello world'
-
 import (
 	"context"
 	"fmt"
@@ -13,22 +11,18 @@ import (
 	"gocloud.dev/pubsub/awssnssqs"
 )
 
+// GoCloudPublisher sends messages through a Go Cloud Pub/Sub topic.
 type GoCloudPublisher struct {
 	Publisher
 	topic *pubsub.Topic
 }
 
 func init() {
-
-	ctx := context.Background()
-	err := RegisterGoCloudPublishers(ctx)
-
-	if err != nil {
-		panic(err)
-	}
+	RegisterGoCloudPublishers(context.Background())
 }
 
-// RegisterGoCloudPublishers will explicitly register all the schemes associated with the `GoCloudPublisher` interface.
+// RegisterGoCloudPublishers registers awssqs-creds and the topic schemes
+// known to Go Cloud's default URL mux. Call it again after adding topic drivers.
 func RegisterGoCloudPublishers(ctx context.Context) error {
 
 	to_register := []string{
@@ -40,17 +34,15 @@ func RegisterGoCloudPublishers(ctx context.Context) error {
 	}
 
 	for _, scheme := range to_register {
-
-		err := RegisterPublisher(ctx, scheme, NewGoCloudPublisher)
-
-		if err != nil {
-			return fmt.Errorf("Failed to register blob publisher for '%s', %w", scheme, err)
-		}
+		MustRegisterPublisher(ctx, scheme, NewGoCloudPublisher)
 	}
 
 	return nil
 }
 
+// NewGoCloudPublisher opens a Go Cloud topic using uri.
+// For awssqs-creds://, specify the AWS region, credentials and queue-url
+// as query parameters. Other URIs are passed to [pubsub.OpenTopic].
 func NewGoCloudPublisher(ctx context.Context, uri string) (Publisher, error) {
 
 	u, err := url.Parse(uri)
@@ -70,7 +62,16 @@ func NewGoCloudPublisher(ctx context.Context, uri string) (Publisher, error) {
 		credentials := q.Get("credentials")
 		queue_url := q.Get("queue-url")
 
-		cfg_uri := fmt.Sprintf("aws://%s?credentials=%s", region, credentials)
+		cfg_q := url.Values{}
+		cfg_q.Set("credentials", credentials)
+
+		cfg_url := url.URL{
+			Scheme:   "aws",
+			Host:     region,
+			RawQuery: cfg_q.Encode(),
+		}
+
+		cfg_uri := cfg_url.String()
 		cfg, err := auth.NewConfig(ctx, cfg_uri)
 
 		if err != nil {
@@ -78,10 +79,6 @@ func NewGoCloudPublisher(ctx context.Context, uri string) (Publisher, error) {
 		}
 
 		cl := sqs.NewFromConfig(cfg)
-
-		if err != nil {
-			return nil, fmt.Errorf("Failed to create AWS session, %w", err)
-		}
 
 		// https://gocloud.dev/howto/pubsub/publish/#sqs-ctor
 
@@ -100,9 +97,10 @@ func NewGoCloudPublisher(ctx context.Context, uri string) (Publisher, error) {
 		topic: topic,
 	}
 
-	return pub, err
+	return pub, nil
 }
 
+// Publish sends str_msg as the message body and returns the topic's send error.
 func (pub *GoCloudPublisher) Publish(ctx context.Context, str_msg string) error {
 
 	msg := &pubsub.Message{
@@ -112,6 +110,7 @@ func (pub *GoCloudPublisher) Publish(ctx context.Context, str_msg string) error 
 	return pub.topic.Send(ctx, msg)
 }
 
+// Close shuts down the topic and waits for pending sends to finish.
 func (pub *GoCloudPublisher) Close() error {
 	ctx := context.Background()
 	return pub.topic.Shutdown(ctx)

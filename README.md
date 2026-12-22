@@ -64,8 +64,8 @@ _Note that all error handling has been removed for the sake of brevity._
 ```
 ./bin/pubssed-broadcast -h
 Usage of ./bin/pubssed-broadcast:
-  -clients int
-    	Number of concurrent clients (default 200)
+  -interval duration
+    	Time to wait between messages. Default is to publish as fast as possible.
   -redis-channel string
     	Redis channel (default "pubssed")
   -redis-host string

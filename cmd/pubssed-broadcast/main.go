@@ -1,3 +1,4 @@
+// pubssed-broadcast publishes timestamps to a PubSub channel for testing pubssed servers.
 package main
 
 import (
@@ -7,6 +8,8 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/sfomuseum/go-pubsub/publisher"
@@ -14,7 +17,7 @@ import (
 
 func main() {
 
-	var clients = flag.Int("clients", 200, "Number of concurrent clients")
+	var interval = flag.Duration("interval", 0, "Time to wait between messages. Default is to publish as fast as possible.")
 
 	var publisher_uri = flag.String("publisher-uri", "redis://?host=localhost&port=6379&channel=pubssed", "...")
 
@@ -27,7 +30,8 @@ func main() {
 		slog.Debug("Verbose logging enabled")
 	}
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	pub, err := publisher.NewPublisher(ctx, *publisher_uri)
 
@@ -37,26 +41,27 @@ func main() {
 
 	defer pub.Close()
 
-	ch := make(chan bool, *clients)
-
-	for i := 0; i < *clients; i++ {
-		ch <- true
-	}
-
 	logger := slog.Default()
 	logger = logger.With("publisher", *publisher_uri)
 
-	for {
-
-		<-ch
+	for ctx.Err() == nil {
 
 		now := fmt.Sprintf("%v", time.Now())
 		logger.Info("Publish", "message", now)
 
-		pub.Publish(ctx, now)
+		err := pub.Publish(ctx, now)
 
-		ch <- true
+		if err != nil && ctx.Err() == nil {
+			logger.Error("Failed to publish message", "error", err)
+			time.Sleep(time.Second)
+			continue
+		}
+
+		if *interval > 0 {
+			select {
+			case <-time.After(*interval):
+			case <-ctx.Done():
+			}
+		}
 	}
-
-	os.Exit(0)
 }

@@ -1,5 +1,7 @@
-// Package pubsub provides a common interface for abstract publish and subscribe operations.
-// Ideally this package would/could be replaced by the GoCloud pubsub package but it does not support Redis...
-// https://gocloud.dev/howto/pubsub/
-// https://github.com/google/go-cloud/issues/1368
+// Package pubsub provides Redis configuration shared by the publisher and
+// subscriber packages.
+//
+// Use [github.com/sfomuseum/go-pubsub/publisher.NewPublisher] to send messages
+// and [github.com/sfomuseum/go-pubsub/subscriber.NewSubscriber] to receive them.
+// Each URI scheme selects a registered implementation.
 package pubsub

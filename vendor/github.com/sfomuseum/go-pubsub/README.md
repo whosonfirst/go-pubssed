@@ -4,9 +4,24 @@ Go package to provide a common interface for abstract publish and subscribe oper
 
 ## Documentation
 
-Documentation is incomplete at this time.
+See the [publisher](https://pkg.go.dev/github.com/sfomuseum/go-pubsub/publisher)
+and [subscriber](https://pkg.go.dev/github.com/sfomuseum/go-pubsub/subscriber)
+package documentation for supported URIs and message delivery behavior.
+The [pubsub](https://pkg.go.dev/github.com/sfomuseum/go-pubsub) package
+documents the shared Redis configuration.
+
+To read the documentation for the local checkout, run `go doc -all ./publisher`
+or `go doc -all ./subscriber`.
 
 ## Tools
+
+`publish -mode stdin` publishes one message per line. `-mode readline` also
+stops at a line containing only `.`. Both stop at EOF or on a publishing error.
+
+`subscribe` forwards messages in receive order. For Go Cloud subscriptions it
+acknowledges each message only after publishing succeeds. On failure it requests
+redelivery when supported and exits with an error. Other subscribers log
+publishing failures and continue.
 
 ```
 $> make cli
