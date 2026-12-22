@@ -1,12 +1,16 @@
+// pubssed-client connects to a pubssed endpoint and prints or appends to disk each event received.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/whosonfirst/go-pubssed/listener"
@@ -57,10 +61,14 @@ func main() {
 			root = cwd
 		} else {
 
-			_, err := os.Stat(root)
+			info, err := os.Stat(root)
 
-			if os.IsNotExist(err) {
-				log.Fatal(root)
+			if err != nil {
+				log.Fatalf("Invalid append root '%s', %v", root, err)
+			}
+
+			if !info.IsDir() {
+				log.Fatalf("Append root '%s' is not a directory", root)
 			}
 		}
 
@@ -79,15 +87,10 @@ func main() {
 
 			path := filepath.Join(dirname, fname)
 
-			_, err := os.Stat(dirname)
+			err := os.MkdirAll(dirname, 0755)
 
-			if os.IsNotExist(err) {
-
-				err = os.MkdirAll(dirname, 0755)
-
-				if err != nil {
-					return err
-				}
+			if err != nil {
+				return err
 			}
 
 			fh, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
@@ -98,7 +101,8 @@ func main() {
 
 			defer fh.Close()
 
-			msg = fmt.Sprintf("%s\n", msg)
+			// Keep one message per line
+			msg = strings.ReplaceAll(msg, "\n", `\n`) + "\n"
 
 			_, err = fh.Write([]byte(msg))
 
@@ -124,14 +128,13 @@ func main() {
 
 		if err != nil {
 
-			if *retry && err.Error() == "EOF" {
+			if *retry && errors.Is(err, io.EOF) {
 				log.Println("EOF error triggered, reconnecting")
+				time.Sleep(time.Second)
 				continue
 			}
 
 			log.Fatal(err)
 		}
 	}
-
-	os.Exit(0)
 }

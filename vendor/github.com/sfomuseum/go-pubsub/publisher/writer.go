@@ -5,13 +5,14 @@ import (
 	"io"
 )
 
-// PublisherWriter wraps a `Publisher` instance and confirms to the `io.WriteCloser` interface.
+// PublisherWriter adapts a [Publisher] to [io.WriteCloser].
 type PublisherWriter struct {
 	io.WriteCloser
 	publisher Publisher
 }
 
-// NewWriter returns a new instance of `PublisherWriter` which wraps 'p' and confirms to the `io.WriteCloser` interface.
+// NewWriter returns a writer that publishes each write as one message to p.
+// Closing the writer also closes p.
 func NewWriter(p Publisher) io.WriteCloser {
 
 	pwr := &PublisherWriter{
@@ -21,7 +22,8 @@ func NewWriter(p Publisher) io.WriteCloser {
 	return pwr
 }
 
-// Write dispatches 'p' to the underlyng `Publisher` instance.
+// Write publishes p as a string using [context.Background]. It returns
+// len(p) on success or zero and the publishing error on failure.
 func (pwr *PublisherWriter) Write(p []byte) (int, error) {
 
 	ctx := context.Background()
@@ -34,7 +36,7 @@ func (pwr *PublisherWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Closer triggers the underlyng `Publisher` instance's Close method.
+// Close closes the underlying publisher and returns its error.
 func (pwr *PublisherWriter) Close() error {
 	return pwr.publisher.Close()
 }

@@ -1,59 +1,46 @@
-// package publisher provides a common interface for publish operations.
+// Package publisher sends string messages to destinations selected by URI.
+// Use [NewPublisher] for registered schemes or [NewChannelPublisherWithChannel]
+// for an existing Go channel. Close the publisher after the last message.
 package publisher
 
 import (
 	"context"
-	"fmt"
-	"net/url"
-	"sort"
-	"strings"
 	"sync"
 
-	"github.com/aaronland/go-roster"
+	"github.com/aaronland/go-roster/v2"
 )
 
-// In principle this could also be done with a sync.OnceFunc call but that will
-// require that everyone uses Go 1.21 (whose package import changes broke everything)
-// which is literally days old as I write this. So maybe a few releases after 1.21.
-//
-// Also, _not_ using a sync.OnceFunc means we can call RegisterSchemes multiple times
-// if and when multiple gomail-sender instances register themselves.
-
-var register_mu = new(sync.RWMutex)
+// Keep repeated registrations of the same scheme idempotent.
+var register_mu sync.Mutex
 var register_map = map[string]bool{}
 
+// Publisher sends messages to a destination.
 type Publisher interface {
+	// Publish sends one message and returns any delivery error.
 	Publish(context.Context, string) error
+	// Close releases the publisher's resources.
 	Close() error
 }
 
+// PublisherInitializeFunc creates a publisher from its full URI.
 type PublisherInitializeFunc func(ctx context.Context, uri string) (Publisher, error)
 
-var publishers roster.Roster
+var publishers = roster.NewRegistry[Publisher]()
 
-func ensurePublisherRoster() error {
+// MustRegisterPublisher is like [RegisterPublisher] but panics if registration fails.
+func MustRegisterPublisher(ctx context.Context, scheme string, f PublisherInitializeFunc) {
 
-	if publishers == nil {
-
-		r, err := roster.NewDefaultRoster()
-
-		if err != nil {
-			return err
-		}
-
-		publishers = r
-	}
-
-	return nil
-}
-
-func RegisterPublisher(ctx context.Context, scheme string, f PublisherInitializeFunc) error {
-
-	err := ensurePublisherRoster()
+	err := RegisterPublisher(ctx, scheme, f)
 
 	if err != nil {
-		return err
+		panic(err)
 	}
+}
+
+// RegisterPublisher associates f with a URI scheme such as "redis", without
+// the "://" suffix. Registering the same spelling again leaves the first
+// factory in place. A scheme differing only in case returns a duplicate error.
+func RegisterPublisher(ctx context.Context, scheme string, f PublisherInitializeFunc) error {
 
 	register_mu.Lock()
 	defer register_mu.Unlock()
@@ -64,7 +51,8 @@ func RegisterPublisher(ctx context.Context, scheme string, f PublisherInitialize
 		return nil
 	}
 
-	err = publishers.Register(ctx, scheme, f)
+	factory := roster.Factory[Publisher](f)
+	err := publishers.Register(ctx, scheme, factory)
 
 	if err != nil {
 		return err
@@ -74,42 +62,18 @@ func RegisterPublisher(ctx context.Context, scheme string, f PublisherInitialize
 	return nil
 }
 
+// PublisherSchemes returns the registered schemes in sorted order, each
+// formatted as a lowercase string ending in "://".
 func PublisherSchemes() []string {
 
 	ctx := context.Background()
-	schemes := []string{}
-
-	err := ensurePublisherRoster()
-
-	if err != nil {
-		return schemes
-	}
-
-	for _, dr := range publishers.Drivers(ctx) {
-		scheme := fmt.Sprintf("%s://", strings.ToLower(dr))
-		schemes = append(schemes, scheme)
-	}
-
-	sort.Strings(schemes)
-	return schemes
+	return publishers.Schemes(ctx)
 }
 
+// NewPublisher calls the factory registered for the scheme in uri.
+// It returns an error if the URI cannot be parsed, the scheme is unknown,
+// or the factory fails. The caller is responsible for closing the publisher.
 func NewPublisher(ctx context.Context, uri string) (Publisher, error) {
 
-	u, err := url.Parse(uri)
-
-	if err != nil {
-		return nil, err
-	}
-
-	scheme := u.Scheme
-
-	i, err := publishers.Driver(ctx, scheme)
-
-	if err != nil {
-		return nil, err
-	}
-
-	f := i.(PublisherInitializeFunc)
-	return f(ctx, uri)
+	return publishers.New(ctx, uri)
 }

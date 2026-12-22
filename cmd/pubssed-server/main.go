@@ -1,19 +1,26 @@
+// pubssed-server relays messages from a PubSub subscription to connected Server-Sent Events (SSE) clients.
 package main
 
 import (
 	"context"
 	"embed"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/sfomuseum/go-pubsub/subscriber"
 	"github.com/whosonfirst/go-pubssed/broker"
 )
 
+// FS contains the demo web page served when the -enable-demo flag is set.
+//
 //go:embed index.html index.js
 var FS embed.FS
 
@@ -35,7 +42,8 @@ func main() {
 		slog.Debug("Verbose logging enabled")
 	}
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	slog.Debug("SERVER", "sub", *subscription_uri)
 	sub, err := subscriber.NewSubscriber(ctx, *subscription_uri)
@@ -44,13 +52,19 @@ func main() {
 		log.Fatalf("Failed to create subscription for '%s', %v", *subscription_uri, err)
 	}
 
+	defer sub.Close()
+
 	br, err := broker.NewBroker()
 
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	br.Start(ctx, sub)
+	err = br.Start(ctx, sub)
+
+	if err != nil {
+		log.Fatalf("Failed to start broker, %v", err)
+	}
 
 	mux := http.NewServeMux()
 
@@ -71,11 +85,30 @@ func main() {
 	sse_addr := fmt.Sprintf("%s:%d", *sse_host, *sse_port)
 	log.Printf("Listening on %s\n", sse_addr)
 
-	err = http.ListenAndServe(sse_addr, mux)
-
-	if err != nil {
-		log.Fatal(err)
+	// No WriteTimeout: SSE responses are long-lived.
+	server := &http.Server{
+		Addr:              sse_addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	os.Exit(0)
+	go func() {
+		<-ctx.Done()
+
+		// Open SSE streams never finish on their own so don't wait for them forever.
+		shutdown_ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		err := server.Shutdown(shutdown_ctx)
+
+		if err != nil {
+			server.Close()
+		}
+	}()
+
+	err = server.ListenAndServe()
+
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/sfomuseum/go-pubsub"
 )
 
+// RedisPublisher publishes messages to a single Redis channel.
 type RedisPublisher struct {
 	Publisher
 	redis_client  *redis.Client
@@ -16,14 +17,11 @@ type RedisPublisher struct {
 }
 
 func init() {
-	ctx := context.Background()
-	RegisterRedisPublishers(ctx)
+	MustRegisterPublisher(context.Background(), "redis", NewRedisPublisher)
 }
 
-func RegisterRedisPublishers(ctx context.Context) error {
-	return RegisterPublisher(ctx, "redis", NewRedisPublisher)
-}
-
+// NewRedisPublisher creates a publisher for a URI such as redis://events.
+// See [pubsub.RedisConfigFromURL] for channel and server options.
 func NewRedisPublisher(ctx context.Context, uri string) (Publisher, error) {
 
 	u, err := url.Parse(uri)
@@ -50,17 +48,18 @@ func NewRedisPublisher(ctx context.Context, uri string) (Publisher, error) {
 	return p, nil
 }
 
+// Publish sends msg using Redis PUBLISH. Success does not imply that any
+// subscribers were listening.
 func (p *RedisPublisher) Publish(ctx context.Context, msg string) error {
 
-	select {
-	case <-ctx.Done():
-		return nil
-	default:
-		// pass
+	err := ctx.Err()
+
+	if err != nil {
+		return err
 	}
 
 	cmd := p.redis_client.Publish(ctx, p.redis_channel, msg)
-	err := cmd.Err()
+	err = cmd.Err()
 
 	if err != nil {
 		return fmt.Errorf("Failed to publish message, %w", err)
@@ -69,6 +68,7 @@ func (p *RedisPublisher) Publish(ctx context.Context, msg string) error {
 	return nil
 }
 
+// Close closes the publisher's Redis client.
 func (p *RedisPublisher) Close() error {
 	return p.redis_client.Close()
 }

@@ -2,13 +2,22 @@ package pubsub
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 )
 
+// REDIS_DEFAULT_HOST is the Redis host used when the host parameter is absent.
 const REDIS_DEFAULT_HOST string = "localhost"
+
+// REDIS_DEFAULT_PORT is the Redis port used when the port parameter is absent.
 const REDIS_DEFAULT_PORT int = 6379
 
+// RedisConfigFromURL returns the Redis server address and channel name from u.
+// The URI authority names the channel, not the server. For example,
+// redis://events?host=cache&port=6380 selects channel "events" on cache:6380.
+// The channel query parameter overrides the authority. The server defaults to
+// localhost:6379. An empty channel or a non-integer port returns an error.
 func RedisConfigFromURL(u *url.URL) (string, string, error) {
 
 	channel := u.Host
@@ -42,6 +51,7 @@ func RedisConfigFromURL(u *url.URL) (string, string, error) {
 		return "", "", fmt.Errorf("Empty or missing ?channel= parameter")
 	}
 
-	endpoint := fmt.Sprintf("%s:%d", host, port)
+	str_port := strconv.Itoa(port)
+	endpoint := net.JoinHostPort(host, str_port)
 	return endpoint, channel, nil
 }

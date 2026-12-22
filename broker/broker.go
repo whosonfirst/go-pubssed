@@ -1,3 +1,5 @@
+// Package broker provides an HTTP handler that relays messages from a PubSub subscriber
+// to any number of connected Server-Sent Events (SSE) clients.
 package broker
 
 import (
@@ -5,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sfomuseum/go-pubsub/subscriber"
@@ -13,13 +16,16 @@ import (
 // The number of messages that can be queued for a client before new ones are dropped.
 const client_buffer_size = 16
 
+// Broker receives messages from a subscriber and broadcasts them to all connected SSE clients.
 type Broker struct {
 	clients      map[chan string]bool
 	messages     chan string
 	new_clients  chan chan string
 	bunk_clients chan chan string
+	done         chan struct{}
 }
 
+// NewBroker returns a new Broker. Call Start to begin relaying messages.
 func NewBroker() (*Broker, error) {
 
 	b := Broker{
@@ -27,12 +33,20 @@ func NewBroker() (*Broker, error) {
 		messages:     make(chan string),
 		new_clients:  make(chan (chan string)),
 		bunk_clients: make(chan (chan string)),
+		done:         make(chan struct{}),
 	}
 
 	return &b, nil
 }
 
+// Start runs the broker until ctx is cancelled or the subscriber stops listening.
 func (b *Broker) Start(ctx context.Context, sub subscriber.Subscriber) error {
+
+	if sub == nil {
+		return fmt.Errorf("Missing subscriber")
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
 
 	// set up the SSE monitor
 
@@ -40,6 +54,8 @@ func (b *Broker) Start(ctx context.Context, sub subscriber.Subscriber) error {
 	logger.Debug("Start broker", "subscriber", fmt.Sprintf("%T", sub))
 
 	go func() {
+
+		defer close(b.done)
 
 		for {
 
@@ -83,18 +99,30 @@ func (b *Broker) Start(ctx context.Context, sub subscriber.Subscriber) error {
 
 	go func() {
 
-		// something something error handling...
+		// If the subscriber stops, shut the broker down so that clients are
+		// not left connected to a stream that will never produce anything.
+		defer cancel()
+
 		logger.Debug("Listen for pub sub messages")
-		sub.Listen(ctx, b.messages)
+
+		err := sub.Listen(ctx, b.messages)
+
+		if err != nil && ctx.Err() == nil {
+			logger.Error("Subscriber stopped listening", "error", err)
+		}
 	}()
 
 	return nil
 }
 
+// HandlerFunc returns an http.HandlerFunc that streams broadcast messages to the client
+// until the client disconnects or the Broker stops.
 func (b *Broker) HandlerFunc() (http.HandlerFunc, error) {
 	return b.HandlerFuncWithTimeout(nil)
 }
 
+// HandlerFuncWithTimeout is like HandlerFunc but, if ttl is not nil, closes each client
+// stream after that duration has elapsed.
 func (b *Broker) HandlerFuncWithTimeout(ttl *time.Duration) (http.HandlerFunc, error) {
 
 	f := func(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +131,7 @@ func (b *Broker) HandlerFuncWithTimeout(ttl *time.Duration) (http.HandlerFunc, e
 		logger = logger.With("remote addr", r.RemoteAddr)
 
 		if ttl != nil {
-			logger = logger.With("ttl", ttl)
+			logger = logger.With("ttl", ttl.String())
 		}
 
 		t1 := time.Now()
@@ -121,9 +149,12 @@ func (b *Broker) HandlerFuncWithTimeout(ttl *time.Duration) (http.HandlerFunc, e
 			return
 		}
 
-		messageChan := make(chan string, client_buffer_size)
-
-		b.new_clients <- messageChan
+		select {
+		case <-b.done:
+			http.Error(w, "Broker is not running", http.StatusServiceUnavailable)
+			return
+		default:
+		}
 
 		ctx := r.Context()
 
@@ -137,18 +168,28 @@ func (b *Broker) HandlerFuncWithTimeout(ttl *time.Duration) (http.HandlerFunc, e
 
 		notify := ctx.Done()
 
-		go func() {
-			<-notify
-			b.bunk_clients <- messageChan
-			// Don't close(messageChan) since it's unnecessary and
-			// seems to cause CPU to spike to 100% Computers, amirite?
+		messageChan := make(chan string, client_buffer_size)
+
+		select {
+		case b.new_clients <- messageChan:
+		case <-b.done:
+			http.Error(w, "Broker is not running", http.StatusServiceUnavailable)
+			return
+		case <-notify:
+			return
+		}
+
+		defer func() {
+			select {
+			case b.bunk_clients <- messageChan:
+			case <-b.done:
+			}
 		}()
 
 		// Set the headers related to event streaming.
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("Connection", "keep-alive")
 
 		// https://stackoverflow.com/questions/27898622/server-sent-events-stopped-work-after-enabling-ssl-on-proxy
 		// https://www.nginx.com/resources/wiki/start/topics/examples/x-accel/#X-Accel-Buffering
@@ -167,8 +208,11 @@ func (b *Broker) HandlerFuncWithTimeout(ttl *time.Duration) (http.HandlerFunc, e
 			case <-notify:
 				logger.Debug("Handler received signal, stopping handler")
 				return
+			case <-b.done:
+				logger.Debug("Broker stopped, stopping handler")
+				return
 			case msg := <-messageChan:
-				fmt.Fprintf(w, "data: %s\n\n", msg)
+				fmt.Fprint(w, formatEvent(msg))
 				fl.Flush()
 			}
 		}
@@ -176,4 +220,24 @@ func (b *Broker) HandlerFuncWithTimeout(ttl *time.Duration) (http.HandlerFunc, e
 	}
 
 	return http.HandlerFunc(f), nil
+}
+
+// formatEvent encodes msg as a single SSE event. Each line of the message gets
+// its own "data:" field so that embedded newlines can't corrupt the stream or
+// inject other SSE fields.
+func formatEvent(msg string) string {
+
+	msg = strings.ReplaceAll(msg, "\r\n", "\n")
+	msg = strings.ReplaceAll(msg, "\r", "\n")
+
+	var sb strings.Builder
+
+	for _, line := range strings.Split(msg, "\n") {
+		sb.WriteString("data: ")
+		sb.WriteString(line)
+		sb.WriteString("\n")
+	}
+
+	sb.WriteString("\n")
+	return sb.String()
 }

@@ -1,6 +1,6 @@
 # https://stackoverflow.com/questions/47028597/choosing-golang-docker-base-image
 # https://hub.docker.com/_/golang/
-FROM golang:1.12-alpine as builder
+FROM golang:1.27-alpine as builder
 
 RUN mkdir /build
 

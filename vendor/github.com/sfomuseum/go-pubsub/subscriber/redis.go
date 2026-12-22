@@ -9,6 +9,7 @@ import (
 	"github.com/sfomuseum/go-pubsub"
 )
 
+// RedisSubscriber receives messages from Redis channels matching a pattern.
 type RedisSubscriber struct {
 	Subscriber
 	redis_client  *redis.Client
@@ -16,14 +17,12 @@ type RedisSubscriber struct {
 }
 
 func init() {
-	ctx := context.Background()
-	RegisterRedisSubscribers(ctx)
+	MustRegisterSubscriber(context.Background(), "redis", NewRedisSubscriber)
 }
 
-func RegisterRedisSubscribers(ctx context.Context) error {
-	return RegisterSubscriber(ctx, "redis", NewRedisSubscriber)
-}
-
+// NewRedisSubscriber creates a subscriber for a URI such as redis://events.
+// The channel returned by [pubsub.RedisConfigFromURL] is a Redis PSUBSCRIBE
+// pattern, so redis://events.* matches multiple channels.
 func NewRedisSubscriber(ctx context.Context, uri string) (Subscriber, error) {
 
 	u, err := url.Parse(uri)
@@ -50,27 +49,42 @@ func NewRedisSubscriber(ctx context.Context, uri string) (Subscriber, error) {
 	return s, nil
 }
 
+// Listen forwards matching message payloads to messages_ch until ctx is
+// canceled or Redis returns a receive error. Cancellation returns nil.
 func (s *RedisSubscriber) Listen(ctx context.Context, messages_ch chan string) error {
 
 	pubsub_client := s.redis_client.PSubscribe(ctx, s.redis_channel)
 	defer pubsub_client.Close()
 
+	// Interrupt a pending network read even when the context has no deadline.
+	stop := context.AfterFunc(ctx, func() {
+		pubsub_client.Close()
+	})
+
+	defer stop()
+
 	for {
 
-		i, err := pubsub_client.Receive(ctx)
+		msg, err := pubsub_client.ReceiveMessage(ctx)
 
 		if err != nil {
+
+			if ctx.Err() != nil {
+				return nil
+			}
+
 			return fmt.Errorf("Failed to receive message, %w", err)
 		}
 
-		if msg, _ := i.(*redis.Message); msg != nil {
-			messages_ch <- msg.Payload
+		err = sendMessage(ctx, messages_ch, msg.Payload)
+
+		if err != nil {
+			return nil
 		}
 	}
-
-	return nil
 }
 
+// Close closes the subscriber's Redis client.
 func (s *RedisSubscriber) Close() error {
 	return s.redis_client.Close()
 }
